@@ -5,13 +5,14 @@
 # KVM machine, so both routes give the same image item by item (deploy/eval/IMAGE.md, "Matching the two routes").
 #
 #   gh secret set STM_EVAL_TASKS_JSON --repo HamsterPark/OSWorld-Science < <private tasks.json>   # once
-#   gh secret set HF_TOKEN --repo HamsterPark/OSWorld-Science                                    # a token that may write the target repo
+#   gh secret set HF_EVAL_VM_TOKEN --repo HamsterPark/OSWorld-Science   # prompts for the token: a fine-grained HF token with write access to the one target repository only, not the delivery's HF_TOKEN
 #   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
-#       -f stm_commit=<40 hex> -f upload_repo=<owner/private-repo> [-f check_scope=all] [-f scan_click=X,Y]
+#       -f stm_commit=<40 hex> -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all] [-f scan_click=X,Y]
 #
 # Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
 # the products go only to the private repository named by upload_repo. That repository must not be the delivered
-# dataset (SciAILab/OSWorld-Science-data): the delivery is not touched.
+# dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. The suggested target is
+# HamsterPark/stm-bench-eval-vm (private); the input stays explicit and required, to be confirmed when the workflow is started.
 name: build-stm-eval
 
 on:
@@ -22,7 +23,7 @@ on:
         type: string
         required: true
       upload_repo:
-        description: "private Hugging Face repo id (owner/name) for the products; created private if missing"
+        description: "private Hugging Face repo id (owner/name) for the products, e.g. HamsterPark/stm-bench-eval-vm (suggested, to be confirmed); created private if missing"
         type: string
         required: true
       check_scope:
@@ -73,7 +74,7 @@ jobs:
           [ -n "${STM_COMMIT//0/}" ] || { echo "::error::stm_commit is the placeholder"; exit 1; }
           printf '%s' "$UPLOAD_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "::error::upload_repo must be owner/name"; exit 1; }
           case "${UPLOAD_REPO,,}" in
-            sciailab/osworld-science-data*) echo "::error::upload_repo is the delivered dataset: the internal version must not touch it"; exit 1;;
+            sciailab/*) echo "::error::upload_repo is under SciAILab (the delivery): the internal version must not touch it"; exit 1;;
           esac
           case "$SCAN_CLICK" in ""|[0-9]*,[0-9]*) ;; *) echo "::error::scan_click wants X,Y"; exit 1;; esac
           printf '%s' "$EXPECT_TASKS" | grep -Eq '^[0-9]+$' || { echo "::error::expect_tasks is a number"; exit 1; }
@@ -128,7 +129,7 @@ jobs:
 
       - name: Upload the products to the private repository
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_EVAL_VM_TOKEN }}
         run: uv run python scripts/vm_prep/stm_eval/upload_products.py --repo "$UPLOAD_REPO" --dir "$RUNNER_TEMP/stm-eval-out"
 
       - name: Remove private files from the runner
