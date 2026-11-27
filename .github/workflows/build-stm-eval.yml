@@ -1,23 +1,32 @@
 # Build the internal evaluation images (ubuntu_stm_eval.qcow2 and the grading image) on a GitHub-hosted KVM runner, check
-# the VM, and upload the products to a PRIVATE Hugging Face repository. Started by hand only (workflow_dispatch).
+# the VM, and upload the products to a PRIVATE Hugging Face repository. Started by a push to the branch eval-guest-check,
+# with the values written in the env block below, or by hand (workflow_dispatch, with inputs).
+#
+# Why a push: GitHub starts workflow_dispatch only for a workflow that is on the repository's default branch, and the
+# fork's main does not carry this file (it is left alone). A push runs the workflow file of the pushed commit. So pushing
+# eval-guest-check starts a build, and every later push to it starts another (about 21 GB uploaded each time).
 #
 # It runs deploy/eval/build_image.sh of the STM-Bench commit it is given, the same script a collaborator runs on their own
 # KVM machine, so both routes give the same image item by item (deploy/eval/IMAGE.md, "Matching the two routes").
 #
 #   gh secret set STM_EVAL_TASKS_JSON --repo HamsterPark/OSWorld-Science < <private tasks.json>   # once
 #   gh secret set HF_EVAL_VM_TOKEN --repo HamsterPark/OSWorld-Science   # prompts for the token: a fine-grained HF token with write access to the one target repository only, not the delivery's HF_TOKEN
+#   git push fork eval-guest-check   # starts the build with the values of the env block
 #   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
 #       -f stm_commit=<40 hex> -f expect_tasks=9 [-f destination=hf] -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all-tasks] [-f scan_click=X,Y]
+#       (the dispatch works only once this file is on the default branch)
 #
 # Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
-# the products go only to the destination chosen at dispatch: hf (default; the private repository named by upload_repo) or
+# the products go only to the destination written below for a push, or chosen at dispatch: hf (default; the private repository named by upload_repo) or
 # gdrive (fallback, untested; one Drive folder written by rclone, see the step further down). A Hugging Face repository must not be the delivered
-# dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. The suggested target is
-# HamsterPark/stm-bench-eval-vm (private); for hf the input stays explicit, to be confirmed when the workflow is started.
+# dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. The target is
+# HamsterPark/stm-bench-eval-vm (private); a dispatch must still name it explicitly.
 # No token or credential exists yet: the user makes them when the build starts.
 name: build-stm-eval
 
 on:
+  push:
+    branches: [eval-guest-check]
   workflow_dispatch:
     inputs:
       stm_commit:
@@ -57,6 +66,8 @@ on:
 permissions:
   contents: read
 
+# One build at a time, whether pushed or dispatched: a running build is never cancelled, and a later run waits for it.
+# GitHub keeps at most one waiting run per group, so a newer waiting run replaces an older waiting one.
 concurrency:
   group: build-stm-eval
   cancel-in-progress: false
@@ -69,13 +80,16 @@ env:
   PYTHONUNBUFFERED: "1"
   HF_HUB_DISABLE_PROGRESS_BARS: "1"
   HF_HUB_DISABLE_TELEMETRY: "1"
-  STM_COMMIT: ${{ inputs.stm_commit }}
-  UPLOAD_REPO: ${{ inputs.upload_repo }}
-  DESTINATION: ${{ inputs.destination }}
+  # A push to eval-guest-check takes the values written here (the first batch of 9 tasks, 2026-11-27): the STM-Bench
+  # commit whose first 12 hex digits tag the grading image named by the tasks' gt.json, and the console's Scan button
+  # as clicked in the screen trials 25-28. A dispatch takes its inputs exactly as given; an empty input stays empty.
+  STM_COMMIT: ${{ github.event_name == 'push' && '6aa2b19dec92a1b8de8f88760346e5749a3ccbb1' || inputs.stm_commit }}
+  UPLOAD_REPO: ${{ github.event_name == 'push' && 'HamsterPark/stm-bench-eval-vm' || inputs.upload_repo }}
+  DESTINATION: ${{ github.event_name == 'push' && 'hf' || inputs.destination }}
   GDRIVE_FOLDER: ${{ inputs.gdrive_folder }}
-  SCAN_CLICK: ${{ inputs.scan_click }}
-  EXPECT_TASKS: ${{ inputs.expect_tasks }}
-  CHECK_SCOPE: ${{ inputs.check_scope }}
+  SCAN_CLICK: ${{ github.event_name == 'push' && '1862,233' || inputs.scan_click }}
+  EXPECT_TASKS: ${{ github.event_name == 'push' && '9' || inputs.expect_tasks }}
+  CHECK_SCOPE: ${{ github.event_name == 'push' && 'all-tasks' || inputs.check_scope }}
 
 jobs:
   build:
@@ -106,7 +120,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: HamsterPark/STM-Bench
-          ref: ${{ inputs.stm_commit }}
+          ref: ${{ env.STM_COMMIT }}
           path: stm-bench
           fetch-depth: 1
 

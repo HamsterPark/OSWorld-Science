@@ -46,9 +46,12 @@ snapshot registry and its unit test. Not checked: the build, the smoke test, `ch
 
 ## The workflow route
 
-`.github/workflows/build-stm-eval.yml` (dispatch only) runs `deploy/eval/build_image.sh` of a given STM-Bench commit on a
+`.github/workflows/build-stm-eval.yml` runs `deploy/eval/build_image.sh` of a given STM-Bench commit on a
 GitHub-hosted KVM runner with the task list from the repository secret `STM_EVAL_TASKS_JSON`, and `upload_products.py`
-sends the products to a private Hugging Face repository named at dispatch (it refuses the delivered dataset and any
-public repository). `.github/stm_eval_host_prep.sh` frees disk space and opens `/dev/kvm`. The commands to set the
+sends the products to a private Hugging Face repository (it refuses the delivered dataset and any public repository).
+A push to the branch `eval-guest-check` starts it with the values written in the workflow's env block (the first batch:
+the commit, 9 tasks, the repository, all-tasks and the Scan button). Every later push to that branch starts another build.
+A dispatch with inputs also works, but only once the file is on the fork's default branch, which it is not: GitHub starts
+`workflow_dispatch` only for workflows on the default branch. `.github/stm_eval_host_prep.sh` frees disk space and opens `/dev/kvm`. The commands to set the
 secrets and start it are at the top of the workflow file and in `deploy/eval/IMAGE.md` of STM-Bench. Not pushed, not
 triggered.
