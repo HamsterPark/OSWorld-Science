@@ -70,6 +70,10 @@ def test_snapshots_config(settings):
     assert reg["ansys_win10_fluent2026r1"].domain == "physics"
     stm = reg["ubuntu_stm"]                                        # provision null: the build needs the private task list, which a reset does not have
     assert stm.domain == "stm" and stm.image == "ubuntu_stm.qcow2" and stm.default_port == 5190 and stm.provision is None
+    ev = reg["ubuntu_stm_eval"]                                    # the internal evaluation image: its own image file, port and prefix; same null provision
+    assert ev.domain == "stm" and ev.image == "ubuntu_stm_eval.qcow2" and ev.default_port == 5191 and ev.provision is None
+    assert ev.container_prefix == "osci_stm_eval" and (settings.repo_root / "scripts/vm_prep/stm_eval/build_image.sh").is_file()
+    assert "/srv/stm-data" in ev.tools_probe and "numpy" in ev.tools_probe
 
 
 def test_models_config_resolves_with_fake_env(settings):
