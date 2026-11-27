@@ -2,10 +2,10 @@
 """Boot a built ubuntu_stm_eval image and run the evaluation guest's check inside it, one cold boot per task.
 
     STM_TASKS_JSON=<private tasks.json> check_image.py --image <ubuntu_stm_eval.qcow2> --guest-dir <deploy/osworld/guest of
-        the freeze commit> --out <dir for screenshots and logs> [--port 5191] [--quick] [--scan-click X,Y]
+        the freeze commit> --out <dir for screenshots and logs> [--port 5191] [--scope all-tasks|scenario|quick] [--scan-click X,Y]
 
-For each chosen task (by default the first task id of each scenario of the task list, so that every scenario's lockdown
-is looked at; `--quick`: only the first task id) it
+For each chosen task (by default every task id of the list, so that every task's `stm-start` is run; `--scope scenario`: the first
+id of each scenario; `--scope quick`: only the first id) it
   1. starts a fresh guest from the image (`osci vm start --rebuild`: one console per boot);
   2. uploads check_eval_guest.sh and check_eval_keyboard.py of the freeze commit to /tmp/stm-eval-src;
   3. runs `check_eval_guest.sh --stage <task id>` there as the agent's account, detached (the control plane's /execute
@@ -36,8 +36,9 @@ SHOTS = "/tmp/stm-eval-check"
 TASK_ID = re.compile(r"[a-z][a-z0-9_]{0,47}")
 
 
-def sample_tasks(tasks_path: pathlib.Path, quick: bool) -> list[str]:
-    """Task ids to boot for: the first (sorted) id of every scenario, or just the first id overall."""
+def sample_tasks(tasks_path: pathlib.Path, scope: str) -> list[str]:
+    """Task ids to boot for. scope: all-tasks (every id: each task's stm-start is run), scenario (the first sorted id of every
+    scenario) or quick (just the first id overall)."""
     tasks = json.loads(tasks_path.read_text(encoding="utf-8"))
     if not isinstance(tasks, dict) or not tasks:
         raise SystemExit("the task list must be a non-empty {task_id: {scenario, seed}} object")
@@ -46,8 +47,10 @@ def sample_tasks(tasks_path: pathlib.Path, quick: bool) -> list[str]:
         if not TASK_ID.fullmatch(tid) or not isinstance(tasks[tid], dict) or not isinstance(tasks[tid].get("scenario"), str):
             raise SystemExit("the task list has a malformed entry")
         first.setdefault(tasks[tid]["scenario"], tid)
+    if scope == "all-tasks":
+        return sorted(tasks)
     ids = sorted(first.values())
-    return ids[:1] if quick else ids
+    return ids[:1] if scope == "quick" else ids
 
 
 def osci(*args: str) -> int:
@@ -92,7 +95,8 @@ def main() -> int:
     ap.add_argument("--out", required=True, type=pathlib.Path)
     ap.add_argument("--tasks-json", default=os.environ.get("STM_TASKS_JSON"))
     ap.add_argument("--port", type=int, default=5191)
-    ap.add_argument("--quick", action="store_true", help="one task only")
+    ap.add_argument("--scope", choices=["all-tasks", "scenario", "quick"], default="all-tasks",
+                    help="all-tasks: a cold boot for every task of the list; scenario: one per scenario; quick: one task")
     ap.add_argument("--scan-click", default="", help="X,Y of the console's Scan button (check_eval_guest.sh)")
     ap.add_argument("--minutes", type=float, default=15)
     a = ap.parse_args()
@@ -101,7 +105,7 @@ def main() -> int:
     for p in (a.image, a.guest_dir / "check_eval_guest.sh", a.guest_dir / "check_eval_keyboard.py"):
         if not p.is_file():
             raise SystemExit(f"missing: {p.name}")
-    ids = sample_tasks(pathlib.Path(a.tasks_json), a.quick)
+    ids = sample_tasks(pathlib.Path(a.tasks_json), a.scope)
     a.out.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(REPO / "src"))
     sys.path.insert(0, str(HERE.parent / "common"))

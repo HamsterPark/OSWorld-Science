@@ -22,7 +22,7 @@ Nothing of the delivered `stm/` directory, its snapshot or its tests is changed.
 | `build_image.sh` | host | `common/build_image.sh ubuntu_stm_eval 5191 provision_guest.sh` (boot base, provision, check, bake) |
 | `provision_guest.sh`, `stm_setup.py` | host | upload the pins of the tarball, the tarball and the private task list; run `bootstrap_guest.sh` detached; verify as `user` (also the data directory and the system numpy/scipy); optional smoke test; scrub |
 | `bootstrap_guest.sh` | guest, as `user` | run the commit's `deploy/osworld/guest/install.sh` on the tarball |
-| `check_image.py` | host | boot a built image cold, once per scenario, and run the commit's `check_eval_guest.sh --stage <task id>` in it; fetch output and screenshots |
+| `check_image.py` | host | boot a built image cold, once per task (`--scope`), and run the commit's `check_eval_guest.sh --stage <task id>` in it; fetch output and screenshots |
 
 ## Use
 

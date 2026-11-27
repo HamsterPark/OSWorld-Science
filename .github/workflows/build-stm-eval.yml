@@ -7,7 +7,7 @@
 #   gh secret set STM_EVAL_TASKS_JSON --repo HamsterPark/OSWorld-Science < <private tasks.json>   # once
 #   gh secret set HF_EVAL_VM_TOKEN --repo HamsterPark/OSWorld-Science   # prompts for the token: a fine-grained HF token with write access to the one target repository only, not the delivery's HF_TOKEN
 #   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
-#       -f stm_commit=<40 hex> [-f destination=hf] -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all] [-f scan_click=X,Y]
+#       -f stm_commit=<40 hex> -f expect_tasks=9 [-f destination=hf] -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all-tasks] [-f scan_click=X,Y]
 #
 # Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
 # the products go only to the destination chosen at dispatch: hf (default; the private repository named by upload_repo) or
@@ -40,20 +40,19 @@ on:
         required: false
         default: ""
       check_scope:
-        description: "in-VM check: one cold boot per scenario (all) or one task only (quick)"
+        description: "in-VM check: a cold boot per task (all-tasks), per scenario (scenario), or one task (quick)"
         type: choice
-        options: [all, quick]
-        default: all
+        options: [all-tasks, scenario, quick]
+        default: all-tasks
       scan_click:
         description: "X,Y of the console's Scan button for the CSV step of the check (empty: that step is NOT-RUN and the check fails)"
         type: string
         required: false
         default: ""
       expect_tasks:
-        description: "number of tasks the task list must hold (0: any)"
+        description: "REQUIRED: the number of tasks the private list must hold (9 for the first batch, 21 later); no default, a wrong count stops the build"
         type: string
-        required: false
-        default: "21"
+        required: true
 
 permissions:
   contents: read
@@ -98,7 +97,7 @@ jobs:
             *) echo "::error::destination is hf or gdrive"; exit 1;;
           esac
           case "$SCAN_CLICK" in ""|[0-9]*,[0-9]*) ;; *) echo "::error::scan_click wants X,Y"; exit 1;; esac
-          printf '%s' "$EXPECT_TASKS" | grep -Eq '^[0-9]+$' || { echo "::error::expect_tasks is a number"; exit 1; }
+          printf '%s' "$EXPECT_TASKS" | grep -Eq '^[1-9][0-9]*$' || { echo "::error::expect_tasks is a positive number"; exit 1; }
           echo "STM-Bench commit ${STM_COMMIT:0:12}"
 
       - uses: actions/checkout@v4
@@ -141,7 +140,7 @@ jobs:
         run: |
           args=(--ref "$STM_COMMIT" --tasks "$TASKS_JSON" --runner "$PWD" --out "$RUNNER_TEMP/stm-eval-out"
                 --expect-tasks "$EXPECT_TASKS")
-          [ "$CHECK_SCOPE" != quick ] || args+=(--quick)
+          args+=(--check-scope "$CHECK_SCOPE")
           [ -z "$SCAN_CLICK" ] || args+=(--scan-click "$SCAN_CLICK")
           rc=0
           bash stm-bench/deploy/eval/build_image.sh "${args[@]}" || rc=$?
