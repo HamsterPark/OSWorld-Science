@@ -7,12 +7,14 @@
 #   gh secret set STM_EVAL_TASKS_JSON --repo HamsterPark/OSWorld-Science < <private tasks.json>   # once
 #   gh secret set HF_EVAL_VM_TOKEN --repo HamsterPark/OSWorld-Science   # prompts for the token: a fine-grained HF token with write access to the one target repository only, not the delivery's HF_TOKEN
 #   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
-#       -f stm_commit=<40 hex> -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all] [-f scan_click=X,Y]
+#       -f stm_commit=<40 hex> [-f destination=hf] -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all] [-f scan_click=X,Y]
 #
 # Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
-# the products go only to the private repository named by upload_repo. That repository must not be the delivered
+# the products go only to the destination chosen at dispatch: hf (default; the private repository named by upload_repo) or
+# gdrive (fallback, untested; one Drive folder written by rclone, see the step further down). A Hugging Face repository must not be the delivered
 # dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. The suggested target is
-# HamsterPark/stm-bench-eval-vm (private); the input stays explicit and required, to be confirmed when the workflow is started.
+# HamsterPark/stm-bench-eval-vm (private); for hf the input stays explicit, to be confirmed when the workflow is started.
+# No token or credential exists yet: the user makes them when the build starts.
 name: build-stm-eval
 
 on:
@@ -22,10 +24,21 @@ on:
         description: "the frozen STM-Bench commit (40 hex digits); it must already be on GitHub in HamsterPark/STM-Bench"
         type: string
         required: true
+      destination:
+        description: "where the products go: hf (private Hugging Face repository, the first choice) or gdrive (Google Drive folder through rclone: the fallback, written but NOT yet tested)"
+        type: choice
+        options: [hf, gdrive]
+        default: hf
       upload_repo:
-        description: "private Hugging Face repo id (owner/name) for the products, e.g. HamsterPark/stm-bench-eval-vm (suggested, to be confirmed); created private if missing"
+        description: "destination hf: private Hugging Face repo id (owner/name), e.g. HamsterPark/stm-bench-eval-vm (suggested, to be confirmed); explicit, no default"
         type: string
-        required: true
+        required: false
+        default: ""
+      gdrive_folder:
+        description: "destination gdrive: name of the one Drive folder rclone creates and writes (with scope drive.file it can reach only what it created); share it afterwards only with the collaborators"
+        type: string
+        required: false
+        default: ""
       check_scope:
         description: "in-VM check: one cold boot per scenario (all) or one task only (quick)"
         type: choice
@@ -59,6 +72,8 @@ env:
   HF_HUB_DISABLE_TELEMETRY: "1"
   STM_COMMIT: ${{ inputs.stm_commit }}
   UPLOAD_REPO: ${{ inputs.upload_repo }}
+  DESTINATION: ${{ inputs.destination }}
+  GDRIVE_FOLDER: ${{ inputs.gdrive_folder }}
   SCAN_CLICK: ${{ inputs.scan_click }}
   EXPECT_TASKS: ${{ inputs.expect_tasks }}
   CHECK_SCOPE: ${{ inputs.check_scope }}
@@ -72,9 +87,15 @@ jobs:
         run: |
           printf '%s' "$STM_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::stm_commit must be 40 hex digits"; exit 1; }
           [ -n "${STM_COMMIT//0/}" ] || { echo "::error::stm_commit is the placeholder"; exit 1; }
-          printf '%s' "$UPLOAD_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "::error::upload_repo must be owner/name"; exit 1; }
-          case "${UPLOAD_REPO,,}" in
-            sciailab/*) echo "::error::upload_repo is under SciAILab (the delivery): the internal version must not touch it"; exit 1;;
+          case "$DESTINATION" in
+            hf)
+              printf '%s' "$UPLOAD_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "::error::upload_repo must be owner/name for destination hf"; exit 1; }
+              case "${UPLOAD_REPO,,}" in
+                sciailab/*) echo "::error::upload_repo is under SciAILab (the delivery): the internal version must not touch it"; exit 1;;
+              esac;;
+            gdrive)
+              printf '%s' "$GDRIVE_FOLDER" | grep -Eq '^[A-Za-z0-9._-]{3,64}$' || { echo "::error::gdrive_folder is a plain folder name"; exit 1; };;
+            *) echo "::error::destination is hf or gdrive"; exit 1;;
           esac
           case "$SCAN_CLICK" in ""|[0-9]*,[0-9]*) ;; *) echo "::error::scan_click wants X,Y"; exit 1;; esac
           printf '%s' "$EXPECT_TASKS" | grep -Eq '^[0-9]+$' || { echo "::error::expect_tasks is a number"; exit 1; }
@@ -127,10 +148,35 @@ jobs:
           shred -u -z "$TASKS_JSON" 2>/dev/null || rm -f "$TASKS_JSON"
           exit "$rc"
 
-      - name: Upload the products to the private repository
+      - name: Upload the products to the private Hugging Face repository
+        if: env.DESTINATION == 'hf'
         env:
           HF_TOKEN: ${{ secrets.HF_EVAL_VM_TOKEN }}
         run: uv run python scripts/vm_prep/stm_eval/upload_products.py --repo "$UPLOAD_REPO" --dir "$RUNNER_TEMP/stm-eval-out"
+
+      # FALLBACK, written but NOT tested. rclone with an OAuth refresh token of the Drive owner, scope drive.file: the token
+      # can then reach only the files rclone itself creates (deploy/eval/IMAGE.md of STM-Bench: why not a service account).
+      # Make the secrets once, on a machine with a browser:  rclone authorize "drive" "<client id>" "<client secret>" --drive-scope drive.file
+      #   gh secret set GDRIVE_EVAL_CLIENT_ID / GDRIVE_EVAL_CLIENT_SECRET   (an OAuth client of the user's own, not rclone's shared one)
+      #   gh secret set GDRIVE_EVAL_TOKEN                                  (the JSON that command prints)
+      - name: Upload the products to a Google Drive folder (fallback, untested)
+        if: env.DESTINATION == 'gdrive'
+        env:
+          RCLONE_CONFIG_GD_TYPE: drive
+          RCLONE_CONFIG_GD_SCOPE: drive.file
+          RCLONE_CONFIG_GD_CLIENT_ID: ${{ secrets.GDRIVE_EVAL_CLIENT_ID }}
+          RCLONE_CONFIG_GD_CLIENT_SECRET: ${{ secrets.GDRIVE_EVAL_CLIENT_SECRET }}
+          RCLONE_CONFIG_GD_TOKEN: ${{ secrets.GDRIVE_EVAL_TOKEN }}
+        run: |
+          [ -n "$RCLONE_CONFIG_GD_TOKEN" ] && [ -n "$RCLONE_CONFIG_GD_CLIENT_ID" ] || { echo "::error::the GDRIVE_EVAL_* secrets are not set"; exit 1; }
+          grep -q 'VM check         passed' "$RUNNER_TEMP/stm-eval-out/manifest.txt" || { echo "::error::the VM check did not pass: nothing is uploaded"; exit 1; }
+          sudo apt-get install -y -qq --no-install-recommends rclone
+          rclone version | head -1
+          dest="GD:$GDRIVE_FOLDER"
+          # one resumable upload per file, 256 MiB chunks; Drive limits uploads to 750 GB per user per 24 h (22 GB is far below)
+          rclone copy "$RUNNER_TEMP/stm-eval-out" "$dest" --drive-chunk-size 256M --transfers 1 --stats 60s --stats-one-line
+          # Drive keeps an md5 of every file: compare what arrived with the local files
+          rclone check "$RUNNER_TEMP/stm-eval-out" "$dest" --one-way
 
       - name: Remove private files from the runner
         if: always()
