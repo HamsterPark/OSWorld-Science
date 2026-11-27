@@ -43,3 +43,12 @@ them); whoever holds the image can read them.
 
 Status: written without a KVM machine, so none of it has run (2026-11-27). Checked: `bash -n` of the scripts, the
 snapshot registry and its unit test. Not checked: the build, the smoke test, `check_image.py`, the boot of the image.
+
+## The workflow route
+
+`.github/workflows/build-stm-eval.yml` (dispatch only) runs `deploy/eval/build_image.sh` of a given STM-Bench commit on a
+GitHub-hosted KVM runner with the task list from the repository secret `STM_EVAL_TASKS_JSON`, and `upload_products.py`
+sends the products to a private Hugging Face repository named at dispatch (it refuses the delivered dataset and any
+public repository). `.github/stm_eval_host_prep.sh` frees disk space and opens `/dev/kvm`. The commands to set the
+secrets and start it are at the top of the workflow file and in `deploy/eval/IMAGE.md` of STM-Bench. Not pushed, not
+triggered.

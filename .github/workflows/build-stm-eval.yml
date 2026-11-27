@@ -1,0 +1,137 @@
+# Build the internal evaluation images (ubuntu_stm_eval.qcow2 and the grading image) on a GitHub-hosted KVM runner, check
+# the VM, and upload the products to a PRIVATE Hugging Face repository. Started by hand only (workflow_dispatch).
+#
+# It runs deploy/eval/build_image.sh of the STM-Bench commit it is given, the same script a collaborator runs on their own
+# KVM machine, so both routes give the same image item by item (deploy/eval/IMAGE.md, "Matching the two routes").
+#
+#   gh secret set STM_EVAL_TASKS_JSON --repo HamsterPark/OSWorld-Science < <private tasks.json>   # once
+#   gh secret set HF_TOKEN --repo HamsterPark/OSWorld-Science                                    # a token that may write the target repo
+#   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
+#       -f stm_commit=<40 hex> -f upload_repo=<owner/private-repo> [-f check_scope=all] [-f scan_click=X,Y]
+#
+# Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
+# the products go only to the private repository named by upload_repo. That repository must not be the delivered
+# dataset (SciAILab/OSWorld-Science-data): the delivery is not touched.
+name: build-stm-eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      stm_commit:
+        description: "the frozen STM-Bench commit (40 hex digits); it must already be on GitHub in HamsterPark/STM-Bench"
+        type: string
+        required: true
+      upload_repo:
+        description: "private Hugging Face repo id (owner/name) for the products; created private if missing"
+        type: string
+        required: true
+      check_scope:
+        description: "in-VM check: one cold boot per scenario (all) or one task only (quick)"
+        type: choice
+        options: [all, quick]
+        default: all
+      scan_click:
+        description: "X,Y of the console's Scan button for the CSV step of the check (empty: that step is NOT-RUN and the check fails)"
+        type: string
+        required: false
+        default: ""
+      expect_tasks:
+        description: "number of tasks the task list must hold (0: any)"
+        type: string
+        required: false
+        default: "21"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-stm-eval
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHONUNBUFFERED: "1"
+  HF_HUB_DISABLE_PROGRESS_BARS: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  STM_COMMIT: ${{ inputs.stm_commit }}
+  UPLOAD_REPO: ${{ inputs.upload_repo }}
+  SCAN_CLICK: ${{ inputs.scan_click }}
+  EXPECT_TASKS: ${{ inputs.expect_tasks }}
+  CHECK_SCOPE: ${{ inputs.check_scope }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check the inputs
+        run: |
+          printf '%s' "$STM_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::stm_commit must be 40 hex digits"; exit 1; }
+          [ -n "${STM_COMMIT//0/}" ] || { echo "::error::stm_commit is the placeholder"; exit 1; }
+          printf '%s' "$UPLOAD_REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "::error::upload_repo must be owner/name"; exit 1; }
+          case "${UPLOAD_REPO,,}" in
+            sciailab/osworld-science-data*) echo "::error::upload_repo is the delivered dataset: the internal version must not touch it"; exit 1;;
+          esac
+          case "$SCAN_CLICK" in ""|[0-9]*,[0-9]*) ;; *) echo "::error::scan_click wants X,Y"; exit 1;; esac
+          printf '%s' "$EXPECT_TASKS" | grep -Eq '^[0-9]+$' || { echo "::error::expect_tasks is a number"; exit 1; }
+          echo "STM-Bench commit ${STM_COMMIT:0:12}"
+
+      - uses: actions/checkout@v4
+
+      - name: Fetch the frozen STM-Bench commit
+        uses: actions/checkout@v4
+        with:
+          repository: HamsterPark/STM-Bench
+          ref: ${{ inputs.stm_commit }}
+          path: stm-bench
+          fetch-depth: 1
+
+      - name: Confirm the checkout is that commit
+        run: |
+          [ "$(git -C stm-bench rev-parse HEAD)" = "$STM_COMMIT" ] || { echo "::error::the STM-Bench checkout is not stm_commit"; exit 1; }
+
+      - name: Prepare the host (disk space, KVM, qemu-utils)
+        run: bash .github/stm_eval_host_prep.sh
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install runner dependencies
+        run: uv sync --extra hf
+
+      - name: Write the private task list (from the repository secret)
+        env:
+          TASKS_SECRET: ${{ secrets.STM_EVAL_TASKS_JSON }}
+        run: |
+          [ -n "$TASKS_SECRET" ] || { echo "::error::the STM_EVAL_TASKS_JSON secret is not set"; exit 1; }
+          umask 077
+          printf '%s' "$TASKS_SECRET" > "$RUNNER_TEMP/tasks.json"
+          echo "TASKS_JSON=$RUNNER_TEMP/tasks.json" >> "$GITHUB_ENV"
+
+      - name: Download the OSWorld base image
+        run: bash scripts/vm_prep/base/download_base.sh
+
+      - name: Build the grading image and the VM image, then check the VM
+        env:
+          OSCI_VM_COPY_IMAGES: never
+        run: |
+          args=(--ref "$STM_COMMIT" --tasks "$TASKS_JSON" --runner "$PWD" --out "$RUNNER_TEMP/stm-eval-out"
+                --expect-tasks "$EXPECT_TASKS")
+          [ "$CHECK_SCOPE" != quick ] || args+=(--quick)
+          [ -z "$SCAN_CLICK" ] || args+=(--scan-click "$SCAN_CLICK")
+          rc=0
+          bash stm-bench/deploy/eval/build_image.sh "${args[@]}" || rc=$?
+          shred -u -z "$TASKS_JSON" 2>/dev/null || rm -f "$TASKS_JSON"
+          exit "$rc"
+
+      - name: Upload the products to the private repository
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run python scripts/vm_prep/stm_eval/upload_products.py --repo "$UPLOAD_REPO" --dir "$RUNNER_TEMP/stm-eval-out"
+
+      - name: Remove private files from the runner
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/tasks.json" ]; then shred -u -z "$RUNNER_TEMP/tasks.json" 2>/dev/null || rm -f "$RUNNER_TEMP/tasks.json"; fi
