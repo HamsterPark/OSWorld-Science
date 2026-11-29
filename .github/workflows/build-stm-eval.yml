@@ -191,6 +191,17 @@ jobs:
           # Drive keeps an md5 of every file: compare what arrived with the local files
           rclone check "$RUNNER_TEMP/stm-eval-out" "$dest" --one-way
 
+      # Only after a failure: the smoke screenshot, the in-VM check's screenshots, check.log and manifest.txt go to the
+      # PRIVATE repository under debug/run-<id>/, to see why (deploy/eval/IMAGE.md reads the Scan button's position off such
+      # a screenshot). The screenshots show the console of evaluation worlds: never a workflow artifact of this public
+      # fork. Neither the VM image nor the grading tar is uploaded here.
+      - name: Upload the check's screenshots and logs to the private repository (only after a failure)
+        if: failure() && env.DESTINATION == 'hf'
+        env:
+          HF_TOKEN: ${{ secrets.HF_EVAL_VM_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: uv run python scripts/vm_prep/stm_eval/upload_products.py --repo "$UPLOAD_REPO" --dir "$RUNNER_TEMP/stm-eval-out" --diagnostics "debug/run-$RUN_ID"
+
       - name: Remove private files from the runner
         if: always()
         run: |
