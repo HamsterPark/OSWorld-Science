@@ -2,16 +2,16 @@
 """Upload the products of deploy/eval/build_image.sh to a PRIVATE Hugging Face repository.
 
     HF_TOKEN=<fine-grained token for this one repository> upload_products.py --repo <owner/name> --dir <the build's --out directory>
-    HF_TOKEN=... upload_products.py --repo <owner/name> --dir <out> --diagnostics debug/run-<id>     (after a failed check)
+    HF_TOKEN=... upload_products.py --repo <owner/name> --dir <out> --diagnostics debug/run-<id>     (after every build)
 
 Refuses: a repository that exists and is not private, anything under SciAILab (the delivery), and a directory without
 the VM image, the grading image tar, their .sha256 files and manifest.txt, or whose manifest says the VM check did not
 pass. Creates the repository private when it does not exist (type: dataset). The products hold the task list's seeds
 (inside the image): the repository must stay private. Nothing is printed but file names and sizes.
 
-``--diagnostics PREFIX`` is for a build whose in-VM check did not pass: it uploads only what is needed to see why, the
-smoke screenshot, the check's screenshots (``check/<task>/*.png``), ``check.log`` and ``manifest.txt``, under ``PREFIX/``
-of an EXISTING private repository. Never the VM image or the grading tar. The screenshots show the console of evaluation
+``--diagnostics PREFIX`` runs after every build, passed or not: it uploads only what shows the console's real layout in
+the guest and, after a failure, why: the smoke screenshot, the check's screenshots (``check/<task>/*.png``), ``check.log``
+and ``manifest.txt``, under ``PREFIX/`` of an EXISTING private repository. Never the VM image or the grading tar. The screenshots show the console of evaluation
 worlds, so they may go only to that private repository, never to a workflow artifact of the (public) fork.
 """
 from __future__ import annotations
