@@ -9,7 +9,9 @@ id of each scenario; `--scope quick`: only the first id) it
   1. starts a fresh guest from the image (`osci vm start --rebuild`: one console per boot);
   2. uploads check_eval_guest.sh and check_eval_keyboard.py of the freeze commit to /tmp/stm-eval-src;
   3. runs `check_eval_guest.sh --stage <task id>` there as the agent's account, detached (the control plane's /execute
-     stops after ~120 s), and pulls its output and screenshots into <out>/<task id>/;
+     stops after ~120 s), and pulls its output and screenshots into <out>/<task id>/; with --scan-click it stages the
+     task itself first (the same four lines as --stage), types the Scan fields the scan needs, and runs the check
+     without --stage (see SCAN_FIELDS_DEFAULT);
   4. prints the script's PASS / FAIL / NOT-RUN lines.
 Exit status 0 only when every check of every task passed (a check that was not run is not a pass), with one known
 exception, accepted for batch 1 by the coordinator on 2026-11-29 and nothing else:
@@ -58,6 +60,48 @@ EXCEPTION_NOTE = ("KNOWN-EXCEPTION this account is in neither the sudo nor the a
                   "refuse the account by name (both sudo checks passed). Accepted for batch 1 (2026-11-29); from the "
                   "batch-2 freeze on, the check reads the account's groups.")
 EXCEPTED: list[str] = []                               # task ids that passed with the known exception
+
+# Staging and the Scan fields (2026-11-29). The check's CSV step clicks Scan, but the scan action needs centre x, centre y
+# and size (required, no default: stmbench.instrument.ACTIONS["scan"]), so in a console that has just started the click
+# is refused and no CSV can appear (run 46254365263, all nine tasks). The runner therefore stages the task itself, with
+# the four lines of check_eval_guest.sh --stage unchanged, types those fields as an operator would, and then runs the
+# check without --stage: the check still clicks Scan and judges the CSV itself. Positions in screen pixels of the
+# console at 6aa2b19 under the guest's fonts (jammy's fonts-ubuntu 0.83 and fonts-dejavu-core, 1920x1080, 96 DPI, ui
+# scale 1.0), computed offscreen on 2026-11-29 and the same in all seven scenarios: the fields' rects are x 1220/1392/
+# 1564/1736, y 162, 164x32; there the scan was accepted and its CSVs written. Overridable with
+# STM_EVAL_SCAN_FIELDS="x,y;x,y;x,y;x,y" (centre x, centre y, size, pixels).
+SCAN_FIELDS_DEFAULT = "1302,178;1474,178;1646,178;1818,178"
+SCAN_VALUES = ("0", "0", "20", "64")                   # nm, nm, nm, pixels: a small frame, so the scan is quick
+STAGE = (
+    'PW=${SUDO_PASSWORD:-password}\n'
+    "echo \"$PW\" | sudo -S -p '' sh -c 'chgrp -R stm /opt/stm-bench && chmod -R o-rwx /opt/stm-bench' "
+    '|| echo "(staging: closing /opt/stm-bench failed)"\n'
+    "echo \"$PW\" | sudo -S -p '' /usr/local/sbin/stm-lockdown || echo \"(staging: stm-lockdown failed)\"\n"
+    '/usr/local/bin/stm-start @TASK@ || echo "(staging: stm-start failed)"\n'
+    'sleep 3\n'
+)
+
+
+def scan_fields() -> list[tuple[int, int]]:
+    spec = os.environ.get("STM_EVAL_SCAN_FIELDS") or SCAN_FIELDS_DEFAULT
+    pts = [tuple(int(v) for v in p.split(",")) for p in spec.split(";")]
+    if len(pts) != len(SCAN_VALUES) or any(len(p) != 2 or not (0 <= p[0] < 4000 and 0 <= p[1] < 4000) for p in pts):
+        raise SystemExit("STM_EVAL_SCAN_FIELDS must be four x,y pairs: centre x, centre y, size, pixels")
+    return pts
+
+
+def fill_script(points: list[tuple[int, int]]) -> str:
+    """Python, run in the guest as the agent's account: click each Scan field (twice: a first click may only activate
+    the window), select all, and type its value."""
+    pairs = ", ".join(f"(({x}, {y}), {v!r})" for (x, y), v in zip(points, SCAN_VALUES))
+    return ("import os\nimport time\nimport pyautogui\npyautogui.FAILSAFE = False\n"
+            f"for (x, y), text in ({pairs},):\n"
+            "    pyautogui.click(x, y)\n    time.sleep(0.6)\n    pyautogui.click(x, y)\n    time.sleep(0.3)\n"
+            "    pyautogui.hotkey('ctrl', 'a')\n"
+            "    pyautogui.write(text, interval=0.05)\n    time.sleep(0.2)\n"
+            f"time.sleep(0.5)\nos.makedirs({SHOTS!r}, exist_ok=True)\n"
+            f"pyautogui.screenshot({SHOTS + '/00_after_fill.png'!r})          # pulled with the check's own screenshots\n"
+            "print('scan fields typed: centre x, centre y, size, pixels; screenshot 00_after_fill.png')\n")
 MANIFEST_NOTE = ("VM check         passed with 1 known exception (the sudo/admin group check, on {n} of {m} tasks): the "
                  "running session keeps its old group ids; the group database lists the account in neither group; sudo "
                  "and polkit refuse it by name (see the KNOWN-EXCEPTION lines of check.log)")
@@ -119,12 +163,24 @@ def check_one(task_id: str, a, guest_cls, guest_run) -> bool:
     guest.execute(["bash", "-c", f"rm -rf {REMOTE} {SHOTS}; mkdir -p {REMOTE}"], 60)
     for name in ("check_eval_guest.sh", "check_eval_keyboard.py"):
         guest.upload(a.guest_dir / name, f"{REMOTE}/{name}")
-    args = ["--stage", "--shots", SHOTS]
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    wrapper = tmp / "run_check.sh"
     if a.scan_click:
-        args += ["--scan-click", a.scan_click]
-    wrapper = pathlib.Path(tempfile.mkdtemp()) / "run_check.sh"
-    wrapper.write_text(f"#!/bin/bash\ncd {REMOTE}\nbash {REMOTE}/check_eval_guest.sh {' '.join(map(shlex.quote, args))} "
-                       f"{shlex.quote(task_id)} > {REMOTE}/check.log 2>&1\nexit $?\n", encoding="utf-8", newline="\n")
+        # stage here (the check's own --stage lines), type the Scan fields, then the check itself without --stage
+        fill = tmp / "fill_scan_fields.py"
+        fill.write_text(fill_script(scan_fields()), encoding="utf-8", newline="\n")
+        guest.upload(fill, f"{REMOTE}/fill_scan_fields.py")
+        args = ["--shots", SHOTS, "--scan-click", a.scan_click]
+        wrapper.write_text(
+            f"#!/bin/bash\ncd {REMOTE}\n{{\n{STAGE.replace('@TASK@', shlex.quote(task_id))}"
+            f"python3 {REMOTE}/fill_scan_fields.py || echo \"(staging: typing the Scan fields failed)\"\n"
+            f"}} > {REMOTE}/check.log 2>&1\n"
+            f"bash {REMOTE}/check_eval_guest.sh {' '.join(map(shlex.quote, args))} {shlex.quote(task_id)} "
+            f">> {REMOTE}/check.log 2>&1\nexit $?\n", encoding="utf-8", newline="\n")
+    else:
+        args = ["--stage", "--shots", SHOTS]
+        wrapper.write_text(f"#!/bin/bash\ncd {REMOTE}\nbash {REMOTE}/check_eval_guest.sh {' '.join(map(shlex.quote, args))} "
+                           f"{shlex.quote(task_id)} > {REMOTE}/check.log 2>&1\nexit $?\n", encoding="utf-8", newline="\n")
     rc = guest_run.run(guest, "stm_eval_check", wrapper, a.minutes, keep=False)
     wrapper.unlink(missing_ok=True)
     log = out_dir / "check.log"
