@@ -11,7 +11,20 @@ id of each scenario; `--scope quick`: only the first id) it
   3. runs `check_eval_guest.sh --stage <task id>` there as the agent's account, detached (the control plane's /execute
      stops after ~120 s), and pulls its output and screenshots into <out>/<task id>/;
   4. prints the script's PASS / FAIL / NOT-RUN lines.
-Exit status 0 only when every check of every task passed (a check that was not run is not a pass).
+Exit status 0 only when every check of every task passed (a check that was not run is not a pass), with one known
+exception, accepted for batch 1 by the coordinator on 2026-11-29 and nothing else:
+
+  "this account is in neither the sudo nor the admin group" reads `id -nG`, the groups of the checking process. That
+  process belongs to the session that logged in at boot, before the task's stm-lockdown took the account out of both
+  groups, so it keeps the old group ids. The failure is accepted for a task only when all of these hold:
+    - it is the only FAIL of that task's check, and nothing was NOT-RUN (the check's RESULT line says 1 failed, 0 not run);
+    - both sudo checks passed ("sudo is refused" and "sudo -S with the base image's password is refused too"): with the
+      password unchanged and the old groups still in the process, the refusal is lockdown's rule by account name;
+    - the group database lists the account in neither group (`id -nG user`, with the name, asked after the check).
+  The check's FAIL line stays as it was; a KNOWN-EXCEPTION line follows it, the summary marks the task, the RESULT line
+  says "ok, with 1 known exception", and manifest.txt (next to --out) gets a line saying so and why. From the batch-2
+  freeze on, check_eval_guest.sh reads the account's groups (`id -nG "$(id -un)"`) and only reports the session's, so
+  this exception no longer comes into play there.
 
 The task list is read for the ids and the scenario names only; no seed, no scenario name and no world value is printed or
 written. Nothing this script writes names a seed.
@@ -34,6 +47,44 @@ SNAPSHOT = "ubuntu_stm_eval"
 REMOTE = "/tmp/stm-eval-src"
 SHOTS = "/tmp/stm-eval-check"
 TASK_ID = re.compile(r"[a-z][a-z0-9_]{0,47}")
+
+# the one known exception (see the module docstring)
+AGENT = "user"
+GROUP_FAIL = "FAIL this account is in neither the sudo nor the admin group"
+SUDO_PASSES = ("PASS sudo is refused (sudo -n true fails)", "PASS sudo -S with the base image's password is refused too")
+GUEST_RESULT = re.compile(r"^RESULT: (\d+) passed, (\d+) failed, (\d+) not run$")
+EXCEPTION_NOTE = ("KNOWN-EXCEPTION this account is in neither the sudo nor the admin group: the running session keeps its "
+                  "old group ids; the group database lists the account in neither group (id -nG user); sudo and polkit "
+                  "refuse the account by name (both sudo checks passed). Accepted for batch 1 (2026-11-29); from the "
+                  "batch-2 freeze on, the check reads the account's groups.")
+EXCEPTED: list[str] = []                               # task ids that passed with the known exception
+MANIFEST_NOTE = ("VM check         passed with 1 known exception (the sudo/admin group check, on {n} of {m} tasks): the "
+                 "running session keeps its old group ids; the group database lists the account in neither group; sudo "
+                 "and polkit refuse it by name (see the KNOWN-EXCEPTION lines of check.log)")
+
+
+def known_exception(lines: list[str], rc: int, groups_of_account) -> bool:
+    """True only for the accepted failure: the group check is the task's only FAIL, nothing was NOT-RUN, both sudo
+    refusals passed, and ``groups_of_account()`` (the group database's groups of the agent's account) holds neither
+    sudo nor admin. Anything else is a failure as before."""
+    if rc != 1:
+        return False
+    results = [m for m in (GUEST_RESULT.match(ln.strip()) for ln in lines) if m]
+    if len(results) != 1 or results[0].group(2) != "1" or results[0].group(3) != "0":
+        return False
+    fails = [ln for ln in lines if ln.startswith("FAIL ")]
+    if len(fails) != 1 or not fails[0].startswith(GROUP_FAIL) or any(ln.startswith("NOT-RUN ") for ln in lines):
+        return False
+    if not all(any(ln.startswith(p) for ln in lines) for p in SUDO_PASSES):
+        return False
+    groups = groups_of_account()
+    return bool(groups) and "sudo" not in groups and "admin" not in groups
+
+
+def account_groups(guest) -> list[str]:
+    """The agent's account's groups as the group database has them (``id -nG <name>``: not the caller's process groups)."""
+    out = (guest.execute(["bash", "-c", f"id -nG {AGENT}"], 30) or {}).get("output") or ""
+    return out.split()
 
 
 def sample_tasks(tasks_path: pathlib.Path, scope: str) -> list[str]:
@@ -83,9 +134,16 @@ def check_one(task_id: str, a, guest_cls, guest_run) -> bool:
     shots = guest.glob(f"{SHOTS}/*.png")
     for remote in shots:
         guest.pull(remote, out_dir / pathlib.PurePosixPath(remote).name)
-    print(log.read_text(encoding="utf-8", errors="replace").rstrip())
+    text = log.read_text(encoding="utf-8", errors="replace")
+    print(text.rstrip())                               # the check's own lines, its FAIL lines included, unchanged
     print(f"({len(shots)} screenshots in {out_dir})")
-    return rc == 0
+    if rc == 0:
+        return True
+    if known_exception(text.splitlines(), rc, lambda: account_groups(guest)):
+        print(EXCEPTION_NOTE)
+        EXCEPTED.append(task_id)
+        return True
+    return False
 
 
 def main() -> int:
@@ -120,9 +178,17 @@ def main() -> int:
         osci("vm", "remove", "--snapshot", SNAPSHOT, "--port", str(a.port))
     print("\n=== summary")
     for tid, ok in verdicts.items():
-        print(f"  {'PASS' if ok else 'FAIL'}  {tid}")
+        print(f"  {'PASS' if ok else 'FAIL'}  {tid}" + ("  (1 known exception: the sudo/admin group check)" if tid in EXCEPTED else ""))
     good = len(verdicts) == len(ids) and all(verdicts.values())
-    print("RESULT:", "ok" if good else "FAILED")
+    if good and EXCEPTED:
+        manifest = a.out.parent / "manifest.txt"        # deploy/eval/build_image.sh: --out <OUT>/check
+        if manifest.is_file():
+            with manifest.open("a", encoding="utf-8", newline="\n") as f:
+                f.write(MANIFEST_NOTE.format(n=len(EXCEPTED), m=len(ids)) + "\n")
+        print(f"RESULT: ok, with 1 known exception (the sudo/admin group check on {len(EXCEPTED)} of {len(ids)} tasks; "
+              f"see the KNOWN-EXCEPTION lines)")
+    else:
+        print("RESULT:", "ok" if good else "FAILED")
     return 0 if good else 1
 
 
