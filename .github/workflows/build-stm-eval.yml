@@ -81,13 +81,15 @@ env:
   HF_HUB_DISABLE_PROGRESS_BARS: "1"
   HF_HUB_DISABLE_TELEMETRY: "1"
   # A push to eval-guest-check takes the values written here (the first batch of 9 tasks, 2026-11-27): the STM-Bench
-  # commit whose first 12 hex digits tag the grading image named by the tasks' gt.json, and the console's Scan button
-  # as clicked in the screen trials 25-28. A dispatch takes its inputs exactly as given; an empty input stays empty.
+  # commit whose first 12 hex digits tag the grading image named by the tasks' gt.json, and the centre of the console's
+  # Scan button under the guest's fonts (Ubuntu 0.83 and DejaVu; rect x 1836-1900, y 214-248, computed offscreen on
+  # 2026-11-29; the trial bench's DejaVu-only centre is 1864.5,234). A dispatch takes its inputs exactly as given; an
+  # empty input stays empty. The Scan fields the check types before that click: check_image.py SCAN_FIELDS_DEFAULT.
   STM_COMMIT: ${{ github.event_name == 'push' && '6aa2b19dec92a1b8de8f88760346e5749a3ccbb1' || inputs.stm_commit }}
   UPLOAD_REPO: ${{ github.event_name == 'push' && 'HamsterPark/stm-bench-eval-vm' || inputs.upload_repo }}
   DESTINATION: ${{ github.event_name == 'push' && 'hf' || inputs.destination }}
   GDRIVE_FOLDER: ${{ inputs.gdrive_folder }}
-  SCAN_CLICK: ${{ github.event_name == 'push' && '1862,233' || inputs.scan_click }}
+  SCAN_CLICK: ${{ github.event_name == 'push' && '1868,231' || inputs.scan_click }}
   EXPECT_TASKS: ${{ github.event_name == 'push' && '9' || inputs.expect_tasks }}
   CHECK_SCOPE: ${{ github.event_name == 'push' && 'all-tasks' || inputs.check_scope }}
 
