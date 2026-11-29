@@ -9,9 +9,10 @@ id of each scenario; `--scope quick`: only the first id) it
   1. starts a fresh guest from the image (`osci vm start --rebuild`: one console per boot);
   2. uploads check_eval_guest.sh and check_eval_keyboard.py of the freeze commit to /tmp/stm-eval-src;
   3. runs `check_eval_guest.sh --stage <task id>` there as the agent's account, detached (the control plane's /execute
-     stops after ~120 s), and pulls its output and screenshots into <out>/<task id>/; with --scan-click it stages the
-     task itself first (the same four lines as --stage), types the Scan fields the scan needs, and runs the check
-     without --stage (see SCAN_FIELDS_DEFAULT);
+     stops after ~120 s), and pulls its output and screenshots into <out>/<task id>/. With --scan-click and a check that
+     types the Scan fields itself (it takes --scan-fields: from the batch-2 freeze on), the check runs as designed, with
+     --stage. With an older check (6aa2b19) the runner stages the task itself (the same four lines as --stage), types
+     the Scan fields the scan needs, and runs the check without --stage (see SCAN_FIELDS_DEFAULT);
   4. prints the script's PASS / FAIL / NOT-RUN lines.
 Exit status 0 only when every check of every task passed (a check that was not run is not a pass), with one known
 exception, accepted for batch 1 by the coordinator on 2026-11-29 and nothing else:
@@ -80,6 +81,15 @@ STAGE = (
     '/usr/local/bin/stm-start @TASK@ || echo "(staging: stm-start failed)"\n'
     'sleep 3\n'
 )
+
+
+def check_types_fields(guest_dir: pathlib.Path) -> bool:
+    """Whether the check of this commit types the Scan fields itself: from the batch-2 freeze on, check_eval_guest.sh
+    takes --scan-fields and fills them before its click on Scan; 6aa2b19's does not."""
+    try:
+        return "--scan-fields" in (guest_dir / "check_eval_guest.sh").read_text(encoding="utf-8")
+    except OSError:
+        return False
 
 
 def scan_fields() -> list[tuple[int, int]]:
@@ -165,8 +175,17 @@ def check_one(task_id: str, a, guest_cls, guest_run) -> bool:
         guest.upload(a.guest_dir / name, f"{REMOTE}/{name}")
     tmp = pathlib.Path(tempfile.mkdtemp())
     wrapper = tmp / "run_check.sh"
-    if a.scan_click:
-        # stage here (the check's own --stage lines), type the Scan fields, then the check itself without --stage
+    if a.scan_click and check_types_fields(a.guest_dir):
+        # the check of this commit types the Scan fields itself (--scan-fields, from the batch-2 freeze on): run it as
+        # designed, with --stage; pass the positions on only when they are overridden here
+        args = ["--stage", "--shots", SHOTS, "--scan-click", a.scan_click]
+        if os.environ.get("STM_EVAL_SCAN_FIELDS"):
+            args += ["--scan-fields", os.environ["STM_EVAL_SCAN_FIELDS"]]
+        wrapper.write_text(f"#!/bin/bash\ncd {REMOTE}\nbash {REMOTE}/check_eval_guest.sh {' '.join(map(shlex.quote, args))} "
+                           f"{shlex.quote(task_id)} > {REMOTE}/check.log 2>&1\nexit $?\n", encoding="utf-8", newline="\n")
+    elif a.scan_click:
+        # an older check (6aa2b19) never types the fields: stage here (the check's own --stage lines), type the Scan
+        # fields, then the check itself without --stage
         fill = tmp / "fill_scan_fields.py"
         fill.write_text(fill_script(scan_fields()), encoding="utf-8", newline="\n")
         guest.upload(fill, f"{REMOTE}/fill_scan_fields.py")
