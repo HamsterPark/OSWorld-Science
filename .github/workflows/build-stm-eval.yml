@@ -13,15 +13,16 @@
 #   gh secret set HF_EVAL_VM_TOKEN --repo HamsterPark/OSWorld-Science   # prompts for the token: a fine-grained HF token with write access to the one target repository only, not the delivery's HF_TOKEN
 #   git push fork eval-guest-check   # starts the build with the values of the env block
 #   gh workflow run build-stm-eval.yml --repo HamsterPark/OSWorld-Science --ref <this branch> \
-#       -f stm_commit=<40 hex> -f expect_tasks=9 [-f destination=hf] -f upload_repo=HamsterPark/stm-bench-eval-vm [-f check_scope=all-tasks] [-f scan_click=X,Y]
+#       -f stm_commit=<40 hex> -f expect_tasks=21 [-f destination=hf] -f upload_repo=spmbenchmark/stm-bench-eval-v2 [-f check_scope=all-tasks] [-f scan_click=X,Y]
 #       (the dispatch works only once this file is on the default branch)
 #
 # Public fork, public logs: nothing here prints a seed, the task list or a world value; no artifact is kept on GitHub;
 # the products go only to the destination written below for a push, or chosen at dispatch: hf (default; the private repository named by upload_repo) or
 # gdrive (fallback, untested; one Drive folder written by rclone, see the step further down). A Hugging Face repository must not be the delivered
-# dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. The target is
-# HamsterPark/stm-bench-eval-vm (private); a dispatch must still name it explicitly.
-# No token or credential exists yet: the user makes them when the build starts.
+# dataset (SciAILab/OSWorld-Science-data) or anything under SciAILab: the delivery is not touched. A push uploads v2 to
+# its own private repository, spmbenchmark/stm-bench-eval-v2; v1 is in spmbenchmark/stm-bench-eval-vm (formerly
+# HamsterPark/stm-bench-eval-vm), which this branch no longer writes. A dispatch must name its repository explicitly.
+# The user sets both secrets; the HF token can write the target repository only.
 name: build-stm-eval
 
 on:
@@ -39,7 +40,7 @@ on:
         options: [hf, gdrive]
         default: hf
       upload_repo:
-        description: "destination hf: private Hugging Face repo id (owner/name), e.g. HamsterPark/stm-bench-eval-vm (suggested, to be confirmed); explicit, no default"
+        description: "destination hf: private Hugging Face repo id (owner/name), e.g. spmbenchmark/stm-bench-eval-v2; explicit, no default"
         type: string
         required: false
         default: ""
@@ -59,7 +60,7 @@ on:
         required: false
         default: ""
       expect_tasks:
-        description: "REQUIRED: the number of tasks the private list must hold (9 for the first batch, 21 later); no default, a wrong count stops the build"
+        description: "REQUIRED: the number of tasks the private list must hold (9 for v1, 21 for v2); no default, a wrong count stops the build"
         type: string
         required: true
 
@@ -80,14 +81,15 @@ env:
   PYTHONUNBUFFERED: "1"
   HF_HUB_DISABLE_PROGRESS_BARS: "1"
   HF_HUB_DISABLE_TELEMETRY: "1"
-  # A push to eval-guest-check takes the values written here (v2, all 21 tasks, 2026-11-29; v1 was 6aa2b19 with 9 tasks):
-  # the STM-Bench commit F2 whose first 12 hex digits tag the grading image named by the tasks' gt.json, and the centre of
-  # the console's Scan button under the guest's fonts (Ubuntu 0.83 and DejaVu; rect x 1836-1900, y 214-248, computed
-  # offscreen on 2026-11-29, the same in all seven scenarios; the trial bench's DejaVu-only centre is 1864.5,234). A
-  # dispatch takes its inputs exactly as given; an empty input stays empty. F2's check types the Scan fields itself
-  # (--scan-fields); for an older commit check_image.py types them (SCAN_FIELDS_DEFAULT).
+  # A push to eval-guest-check takes the values written here (v2, all 21 tasks, 2026-11-30; v1 was 6aa2b19 with 9 tasks):
+  # the STM-Bench commit F2 whose first 12 hex digits tag the grading image named by the tasks' gt.json; v2's own private
+  # repository; and the centre of the console's Scan button under the guest's fonts (Ubuntu 0.83 and DejaVu; rect
+  # x 1836-1900, y 214-248, computed offscreen on 2026-11-29, the same in all seven scenarios; the trial bench's
+  # DejaVu-only centre is 1864.5,234). A dispatch takes its inputs exactly as given; an empty input stays empty. F2's
+  # check types the Scan fields itself (--scan-fields, its own default positions); for an older commit check_image.py
+  # types them (SCAN_FIELDS_DEFAULT).
   STM_COMMIT: ${{ github.event_name == 'push' && '1014df2cb47e6e89b9998a4a35278062097ac357' || inputs.stm_commit }}
-  UPLOAD_REPO: ${{ github.event_name == 'push' && 'HamsterPark/stm-bench-eval-vm' || inputs.upload_repo }}
+  UPLOAD_REPO: ${{ github.event_name == 'push' && 'spmbenchmark/stm-bench-eval-v2' || inputs.upload_repo }}
   DESTINATION: ${{ github.event_name == 'push' && 'hf' || inputs.destination }}
   GDRIVE_FOLDER: ${{ inputs.gdrive_folder }}
   SCAN_CLICK: ${{ github.event_name == 'push' && '1868,231' || inputs.scan_click }}
